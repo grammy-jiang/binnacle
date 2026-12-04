@@ -8,6 +8,20 @@ disagree, follow `DEVELOPMENT.md` and repair this file in the same change.
 Claude Code uses `CLAUDE.md`; both agent entry points share the same canonical
 development contract.
 
+## Binnacle has moved to Rust
+
+This checkout is the former Python implementation. Rust development happens in
+`~/Projects/binnacle-rust-mcp` (maintained checkout `~/Projects/binnacle-rust-k2`
+on `dev/k-generic`). A session started here does not load the Rust entry files.
+For any Rust work, start the session in `~/Projects/binnacle-rust-k2`, or first
+read its `CLAUDE.md`, `AGENTS.md` and `docs/development/OWNER-DECISIONS.md`, then:
+
+- run `python3 scripts/devenv.py status` there before anything else;
+- drive each task with `python3 scripts/devenv.py advance <ID>` (it runs the
+  next stage and stops on anything but PASS) instead of chaining stages by hand;
+- use `devenv.py remote-check` and `release-build` instead of hand-rolled
+  `ssh`, `rsync` or `cargo` sessions on the build hosts.
+
 ## Before editing
 
 - Run `uv run scripts/dev.py doctor` to validate the checkout.
