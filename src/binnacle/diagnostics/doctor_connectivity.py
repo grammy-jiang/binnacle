@@ -28,6 +28,9 @@ _INIT = json.dumps(
     }
 ).encode()
 
+#: A Host that no Binnacle listener serves; the no-bearer guard answers 421.
+_FOREIGN_HOST = "binnacle-doctor.invalid"
+
 
 #: Tunnel log messages that decide whether the poller is reaching OpenAI.
 #: Both a failed poll and a timed-out poll are the poller backing off: in
@@ -35,7 +38,9 @@ _INIT = json.dumps(
 #: recovered", and during a wedge of the active route the poller logged
 #: only timeouts for five minutes -- ChatGPT saw the connector offline
 #: while an earlier version of this check counted nothing.
-def _post_initialize(url: str, authorization: str | None, timeout: float) -> int | None:
+def _post_initialize(
+    url: str, authorization: str | None, timeout: float, host: str | None = None
+) -> int | None:
     """HTTP status of an MCP initialize, or None when nothing answers."""
     headers = {
         "Content-Type": "application/json",
@@ -43,6 +48,8 @@ def _post_initialize(url: str, authorization: str | None, timeout: float) -> int
     }
     if authorization is not None:
         headers["Authorization"] = authorization
+    if host is not None:
+        headers["Host"] = host
     req = urllib.request.Request(url, data=_INIT, headers=headers, method="POST")
     try:
         # url is built from the fixed http:// literal plus local settings, so
@@ -55,6 +62,19 @@ def _post_initialize(url: str, authorization: str | None, timeout: float) -> int
         return None
 
 
+def _tokenless(url: str, timeout: float) -> Check:
+    """An anonymous 200 is right only for ``serve --no-bearer-auth``, which
+    always refuses a foreign Host; any other tokenless server is open."""
+    if _post_initialize(url, None, timeout, host=_FOREIGN_HOST) == 421:
+        return warn(
+            "endpoint",
+            f"{url} serves without a token (serve --no-bearer-auth) and "
+            "refuses a foreign Host (421)",
+            "keep it loopback-only behind an authenticating gateway",
+        )
+    return fail("endpoint", f"{url} accepts an initialize WITHOUT a token")
+
+
 def check_endpoint(url: str, token_file: Path, timeout: float = 5.0) -> list[Check]:
     anon = _post_initialize(url, None, timeout)
     if anon is None:
@@ -65,7 +85,7 @@ def check_endpoint(url: str, token_file: Path, timeout: float = 5.0) -> list[Che
     if anon == 401:
         out.append(ok("endpoint", f"{url} refuses an unauthenticated initialize (401)"))
     elif anon == 200:
-        out.append(fail("endpoint", f"{url} accepts an initialize WITHOUT a token"))
+        out.append(_tokenless(url, timeout))
     else:
         out.append(warn("endpoint", f"unauthenticated initialize returned HTTP {anon}"))
     try:

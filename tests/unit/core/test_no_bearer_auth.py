@@ -1,14 +1,18 @@
 """`binnacle serve --no-bearer-auth`: an explicit, loopback-only opt-out."""
 
 import asyncio
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx2
 import pytest
+import uvicorn
 from fastmcp.server.auth import StaticTokenVerifier
 
-from binnacle import application, cli, config, serve_options, server
+from binnacle import application, bearer_auth, cli, config, server
+from binnacle.diagnostics import doctor_connectivity
 from tests.command_support import MemoryCommands
 
 INITIALIZE = {
@@ -25,6 +29,17 @@ HEADERS = {
     "Accept": "application/json, text/event-stream",
     "Content-Type": "application/json",
 }
+MARKER = bearer_auth.MARKER_ENV
+
+
+@pytest.fixture(autouse=True)
+def no_marker(monkeypatch):
+    """Start without the marker and never leak one that serve set."""
+    monkeypatch.setenv(MARKER, "sentinel")
+    monkeypatch.delenv(MARKER)
+    yield
+    os.environ.pop(MARKER, None)
+    config.get_settings.cache_clear()
 
 
 def _settings(tmp_path: Path) -> config.Settings:
@@ -36,101 +51,168 @@ def _settings(tmp_path: Path) -> config.Settings:
     return settings
 
 
-def _initialize_status(mcp) -> int:
-    app = mcp.http_app()
+def _server(tmp_path, token):
+    return application.create_application(
+        settings=_settings(tmp_path), token=token, backend=MemoryCommands("j")
+    )
+
+
+def _status(mcp, headers=None) -> int:
+    app = mcp.http_app(**server._transport_guard(mcp))
 
     async def go():
         async with app.router.lifespan_context(app):
             transport = httpx2.ASGITransport(app=app)
             async with httpx2.AsyncClient(
-                transport=transport, base_url="http://test"
+                transport=transport, base_url="http://127.0.0.1:8000"
             ) as client:
-                r = await client.post("/mcp", json=INITIALIZE, headers=HEADERS)
+                r = await client.post(
+                    "/mcp", json=INITIALIZE, headers={**HEADERS, **(headers or {})}
+                )
                 return r.status_code
 
     return asyncio.run(go())
 
 
-def test_bearer_auth_defaults_on():
-    assert config.AuthSettings().bearer_auth is True
+# -- the application ---------------------------------------------------------
 
 
 def test_token_none_builds_a_server_without_a_verifier(tmp_path):
-    mcp = application.create_application(
-        settings=_settings(tmp_path), token=None, backend=MemoryCommands("j")
-    )
+    mcp = _server(tmp_path, None)
     assert mcp.auth is None
-    assert _initialize_status(mcp) == 200
+    assert _status(mcp) == 200
 
 
 def test_a_token_still_builds_the_static_verifier(tmp_path):
-    mcp = application.create_application(
-        settings=_settings(tmp_path), token="t", backend=MemoryCommands("j")
-    )
+    mcp = _server(tmp_path, "t")
     assert isinstance(mcp.auth, StaticTokenVerifier)
-    assert _initialize_status(mcp) == 401
+    assert server._transport_guard(mcp) == {}
+    assert _status(mcp) == 401
 
 
-def test_disabled_setting_skips_the_token_file(monkeypatch, caplog):
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Host": "127.0.0.1:8000"}, 200),
+        ({"Host": "localhost:8000"}, 200),
+        ({"Host": "evil.example"}, 421),
+        ({"Host": "macbook-mcp.jiang.is"}, 421),
+        ({"Origin": "https://evil.example"}, 403),
+        ({"Origin": "https://claude.ai"}, 200),
+        ({"Origin": "http://127.0.0.1:8000"}, 200),
+    ],
+)
+def test_tokenless_server_refuses_foreign_host_and_origin(tmp_path, headers, expected):
+    assert _status(_server(tmp_path, None), headers) == expected
+
+
+# -- the server module: only the serve marker turns the token off ------------
+
+
+def test_no_marker_loads_the_token(monkeypatch):
+    monkeypatch.setattr(server, "_load_token", lambda: "loaded")
+    assert server._bearer_token() == "loaded"
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost", "127.0.0.2"])
+def test_loopback_marker_skips_the_token_file(monkeypatch, caplog, host):
     def no_read():
         raise AssertionError("the token file must not be read")
 
     monkeypatch.setattr(server, "_load_token", no_read)
-    settings = SimpleNamespace(auth=SimpleNamespace(bearer_auth=False))
+    monkeypatch.setenv(MARKER, host)
     with caplog.at_level("WARNING", logger=server.logger.name):
-        assert server._bearer_token(settings) is None
+        assert server._bearer_token() is None
     assert "event=bearer_auth state=disabled" in caplog.text
 
 
-@pytest.mark.parametrize(
-    "settings",
-    [
-        SimpleNamespace(auth=SimpleNamespace(bearer_auth=True)),
-        SimpleNamespace(),  # restricted test settings without an auth section
-    ],
-)
-def test_enabled_or_absent_setting_loads_the_token(monkeypatch, settings):
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "", "example.com", "10.0.0.5"])
+def test_non_loopback_marker_fails_closed(monkeypatch, host):
     monkeypatch.setattr(server, "_load_token", lambda: "loaded")
-    assert server._bearer_token(settings) == "loaded"
+    monkeypatch.setenv(MARKER, host)
+    with pytest.raises(RuntimeError, match="refusing"):
+        server._bearer_token()
 
 
-def test_serve_refuses_no_bearer_auth_on_a_non_loopback_host(monkeypatch):
-    import uvicorn
+def test_settings_cannot_turn_the_token_off(monkeypatch, tmp_path):
+    toml = tmp_path / "config.toml"
+    toml.write_text("[auth]\nbearer_auth = false\n")
+    monkeypatch.setenv("BINNACLE_CONFIG_FILE", str(toml))
+    monkeypatch.setenv("BINNACLE_AUTH__BEARER_AUTH", "false")
+    config.get_settings.cache_clear()
+    assert not hasattr(config.get_settings().auth, "bearer_auth")
+    monkeypatch.setattr(server, "_load_token", lambda: "loaded")
+    assert server._bearer_token() == "loaded"
 
-    monkeypatch.delenv(serve_options.NO_BEARER_AUTH_ENV, raising=False)
+
+# -- binnacle serve ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.5", "mac.local"])
+def test_serve_refuses_no_bearer_auth_on_a_non_loopback_host(monkeypatch, host):
     monkeypatch.setattr(
         uvicorn, "run", lambda *a, **k: pytest.fail("must not start the server")
     )
     with pytest.raises(SystemExit, match="loopback"):
-        cli.serve(host="0.0.0.0", port=8000, no_bearer_auth=True)
-    assert serve_options.NO_BEARER_AUTH_ENV not in __import__("os").environ
+        cli.serve(host=host, port=8000, no_bearer_auth=True)
+    assert MARKER not in os.environ
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost"])
-def test_serve_no_bearer_auth_sets_the_setting_for_the_server(monkeypatch, host):
-    import os
-
-    import uvicorn
-
-    started = []
-    monkeypatch.delenv(serve_options.NO_BEARER_AUTH_ENV, raising=False)
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: started.append(k["host"]))
-    try:
-        cli.serve(host=host, port=8000, no_bearer_auth=True)
-        assert started == [host]
-        assert os.environ[serve_options.NO_BEARER_AUTH_ENV] == "false"
-        assert config.get_settings().auth.bearer_auth is False
-    finally:
-        monkeypatch.delenv(serve_options.NO_BEARER_AUTH_ENV, raising=False)
-        config.get_settings.cache_clear()
+def test_serve_no_bearer_auth_hands_the_host_to_the_server(monkeypatch, host):
+    seen = []
+    monkeypatch.setattr(
+        uvicorn, "run", lambda *a, **k: seen.append((k["host"], os.environ[MARKER]))
+    )
+    cli.serve(host=host, port=8000, no_bearer_auth=True)
+    assert seen == [(host, host)]
+    assert bearer_auth.disabled_by_serve() is True
 
 
-def test_serve_default_leaves_bearer_auth_on(monkeypatch):
-    import os
-
-    import uvicorn
-
-    monkeypatch.delenv(serve_options.NO_BEARER_AUTH_ENV, raising=False)
-    monkeypatch.setattr(uvicorn, "run", lambda *a, **k: None)
+def test_serve_default_clears_a_stale_marker(monkeypatch):
+    monkeypatch.setenv(MARKER, "127.0.0.1")
+    seen = []
+    monkeypatch.setattr(
+        uvicorn, "run", lambda *a, **k: seen.append(os.environ.get(MARKER))
+    )
     cli.serve(host="127.0.0.1", port=8000)
-    assert serve_options.NO_BEARER_AUTH_ENV not in os.environ
+    assert seen == [None]
+    assert bearer_auth.disabled_by_serve() is False
+
+
+# -- binnacle doctor ---------------------------------------------------------
+
+
+class _Tokenless(BaseHTTPRequestHandler):
+    guard = True
+
+    def do_POST(self):  # http.server API name
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        host = self.headers.get("Host", "").rsplit(":", 1)[0]
+        self.send_response(421 if self.guard and host != "127.0.0.1" else 200)
+        self.end_headers()
+
+    def log_message(self, format, *args):  # silence
+        pass
+
+
+@pytest.fixture()
+def tokenless_url():
+    srv = HTTPServer(("127.0.0.1", 0), _Tokenless)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    _Tokenless.guard = True
+    yield f"http://127.0.0.1:{srv.server_address[1]}/mcp"
+    srv.shutdown()
+
+
+def test_doctor_warns_on_a_guarded_tokenless_server(tokenless_url, tmp_path):
+    checks = doctor_connectivity.check_endpoint(tokenless_url, tmp_path / "absent")
+    assert [c.status for c in checks] == ["warn"]
+    assert "--no-bearer-auth" in checks[0].detail
+
+
+def test_doctor_fails_an_unguarded_tokenless_server(tokenless_url, tmp_path):
+    _Tokenless.guard = False
+    checks = doctor_connectivity.check_endpoint(tokenless_url, tmp_path / "absent")
+    assert [c.status for c in checks] == ["fail"]
+    assert "WITHOUT a token" in checks[0].detail

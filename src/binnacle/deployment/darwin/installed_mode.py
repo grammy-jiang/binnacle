@@ -22,6 +22,7 @@ from typing import Literal
 
 DEFAULT_PLIST = Path("/Library/LaunchDaemons/com.binnacle.mcp.plist")
 TARGET = "system/com.binnacle.mcp"
+NO_BEARER_AUTH = "--no-bearer-auth"
 # The LSP bridge variables enable the guarded bridge mount (server.py).
 ALLOWED_ENV = frozenset(
     {
@@ -125,6 +126,8 @@ class DarwinInstalledMcpMode:
     def _mode_of(info: dict) -> tuple[str, Path, str, int]:
         args = info.get("ProgramArguments")
         home = info.get("WorkingDirectory")
+        if isinstance(args, list) and args[-1:] == [NO_BEARER_AUTH]:
+            args = args[:-1]
         if not isinstance(args, list) or len(args) not in (6, 7):
             raise InstalledMcpModeError("installed MCP command shape not recognized")
         if (
@@ -151,10 +154,15 @@ class DarwinInstalledMcpMode:
         _, info = self._load()
         current, repo, host, port = self._mode_of(info)
         service = "running" if self._running() else "not-loaded"
+        tokenless = ", no-bearer-auth" if self._tokenless(info) else ""
         return (
             f"{TARGET}: {service}, {current} mode, "
-            f"checkout={repo}, host={host}, port={port}"
+            f"checkout={repo}, host={host}, port={port}{tokenless}"
         )
+
+    @staticmethod
+    def _tokenless(info: dict) -> bool:
+        return info.get("ProgramArguments", [])[-1:] == [NO_BEARER_AUTH]
 
     def plan(
         self,
@@ -182,6 +190,8 @@ class DarwinInstalledMcpMode:
         args = [str(executable), "serve", "--host", host, "--port", str(selected_port)]
         if mode == "dev":
             args.append("--reload")
+        if self._tokenless(info):
+            args.append(NO_BEARER_AUTH)
         next_info = dict(info, ProgramArguments=args, WorkingDirectory=str(new_repo))
         proposal = (
             old if next_info == info else plistlib.dumps(next_info, sort_keys=True)

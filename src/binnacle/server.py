@@ -82,6 +82,7 @@ import_runtime_modules(on_failure=_record_import_failure)
 
 from fastmcp import FastMCP
 
+from binnacle import bearer_auth
 from binnacle.config import get_settings
 from binnacle.features.commands.commands_server import create_commands_server
 from binnacle.features.commands.run_command_telemetry import (
@@ -259,10 +260,9 @@ def _load_token() -> str:
     return token
 
 
-def _bearer_token(settings) -> str | None:
+def _bearer_token() -> str | None:
     """The bearer token, or None when ``serve --no-bearer-auth`` turned it off."""
-    auth = getattr(settings, "auth", None)
-    if auth is not None and getattr(auth, "bearer_auth", True) is False:
+    if bearer_auth.disabled_by_serve():
         logger.warning(
             "event=bearer_auth state=disabled note=%s",
             "bearer authentication is DISABLED (--no-bearer-auth): every "
@@ -270,6 +270,20 @@ def _bearer_token(settings) -> str | None:
         )
         return None
     return _load_token()
+
+
+def _transport_guard(server: FastMCP) -> dict[str, Any]:
+    """Without bearer auth, refuse foreign Host and Origin headers.
+
+    Only loopback Host names pass (cloudflared rewrites Host to the origin's),
+    which stops DNS rebinding from a browser on this machine.
+    """
+    if server.auth is not None:
+        return {}
+    return {
+        "host_origin_protection": True,
+        "allowed_origins": list(bearer_auth.ALLOWED_ORIGINS),
+    }
 
 
 def create_server(*, admission_gate: ToolAdmissionDrain | None = None) -> FastMCP:
@@ -326,7 +340,7 @@ def create_server(*, admission_gate: ToolAdmissionDrain | None = None) -> FastMC
         maintenance_runtime=control,
         file_access=file_access,
         settings=settings,
-        token=_bearer_token(settings),
+        token=_bearer_token(),
         backend=backend,
         files_factory=create_files_server,
         search_factory=create_search_server,
@@ -337,7 +351,7 @@ def create_server(*, admission_gate: ToolAdmissionDrain | None = None) -> FastMC
 mcp = create_server()
 log_effective_config()
 
-app = mcp.http_app()
+app = mcp.http_app(**_transport_guard(mcp))
 
 # The start-up import record is cleared only after a successful start of the
 # serving process. ``binnacle serve`` (marked) owns its uvicorn server: the

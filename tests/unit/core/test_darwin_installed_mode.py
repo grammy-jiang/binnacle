@@ -449,3 +449,29 @@ def test_native_installed_mode_does_not_require_sudo_validation(installed):
     assert "switched to dev" in mode.apply(mode.plan("dev"), force=True)
     assert mode.status().find("dev mode") >= 0
     assert ("/usr/bin/sudo", "-n", "-v") not in runner.calls
+
+
+def test_no_bearer_auth_flag_survives_mode_switches(installed):
+    mode, _, _, plist = installed
+    d = plistlib.loads(plist.read_bytes())
+    d["ProgramArguments"].append("--no-bearer-auth")
+    plist.write_bytes(plistlib.dumps(d))
+    assert "prod mode" in mode.status()
+    assert "no-bearer-auth" in mode.status()
+    assert not mode.plan("prod").changed
+    mode.apply(mode.plan("dev"), force=True)
+    assert "dev mode" in mode.status()
+    args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
+    assert args[-2:] == ["--reload", "--no-bearer-auth"]
+    mode.apply(mode.plan("prod"), force=True)
+    args = plistlib.loads(plist.read_bytes())["ProgramArguments"]
+    assert args[-2:] == ["8000", "--no-bearer-auth"]
+
+
+def test_no_bearer_auth_flag_elsewhere_is_not_recognized(installed):
+    mode, _, _, plist = installed
+    d = plistlib.loads(plist.read_bytes())
+    d["ProgramArguments"].insert(2, "--no-bearer-auth")
+    plist.write_bytes(plistlib.dumps(d))
+    with pytest.raises(InstalledMcpModeError, match="shape"):
+        mode.status()

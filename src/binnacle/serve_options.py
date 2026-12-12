@@ -1,16 +1,15 @@
 """Options of `binnacle serve`, kept out of the CLI module.
 
-uvicorn imports ``binnacle.server`` itself (and again in each reload worker),
-so the CLI cannot hand the server an argument: the ``--no-bearer-auth``
-opt-in travels as the ``auth.bearer_auth`` setting's environment variable.
+``--no-bearer-auth`` reaches the server through :mod:`binnacle.bearer_auth`.
 """
 
-import os
 from typing import Annotated, TypedDict
 
 import cyclopts
 
-from binnacle.config import get_settings
+from binnacle.bearer_auth import hand_over as apply_bearer_auth
+
+__all__ = ["NativeReloadKwargs", "NoBearerAuth", "apply_bearer_auth"]
 
 
 class NativeReloadKwargs(TypedDict, total=False):
@@ -18,11 +17,6 @@ class NativeReloadKwargs(TypedDict, total=False):
 
     reload_dirs: list[str]
 
-
-#: Hosts ``serve --no-bearer-auth`` may bind.
-LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-#: Settings variable that ``serve --no-bearer-auth`` sets for the server module.
-NO_BEARER_AUTH_ENV = "BINNACLE_AUTH__BEARER_AUTH"
 
 #: The ``serve`` parameter: a bare ``--no-bearer-auth`` flag, never negated.
 NoBearerAuth = Annotated[
@@ -34,17 +28,7 @@ NoBearerAuth = Annotated[
             "for a loopback-only server whose sole route in is another "
             "authenticating layer, such as a Cloudflare Tunnel behind "
             "Cloudflare Access. Every request that reaches the listener gets "
-            "full tool authority."
+            "full tool authority; foreign Host and Origin headers are refused."
         ),
     ),
 ]
-
-
-def apply_bearer_auth(host: str, *, disabled: bool) -> None:
-    """Turn bearer auth off for this process tree when asked; loopback only."""
-    if not disabled:
-        return
-    if host not in LOOPBACK_HOSTS:
-        raise SystemExit(f"--no-bearer-auth needs a loopback --host, not {host!r}")
-    os.environ[NO_BEARER_AUTH_ENV] = "false"
-    get_settings.cache_clear()

@@ -15,6 +15,7 @@ when this file drifts from the source tree minus the exclusions pinned in
 _SERVER_COMMON = (
     "binnacle.application",
     "binnacle.auto_background_shell",
+    "binnacle.bearer_auth",
     "binnacle.config",
     "binnacle.config_maintenance",
     "binnacle.config_telemetry",

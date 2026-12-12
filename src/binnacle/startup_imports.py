@@ -47,6 +47,7 @@ RECORD_DIR_NAME = "startup-import"
 _ALWAYS_EXCLUDED = (
     "binnacle.server",  # builds and starts the ASGI application on import
     "binnacle.cli",
+    "binnacle.serve_options",  # CLI-only: imports cyclopts
     "binnacle.companions",
     # Webmin is optional operational/companion IO; the core MCP server
     # must not import it, even when importing its frozen runtime set.
