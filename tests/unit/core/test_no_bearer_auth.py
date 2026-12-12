@@ -143,10 +143,10 @@ def test_reload_worker_accepts_its_reloaders_marker(monkeypatch):
 @pytest.mark.parametrize(
     "marker",
     [
-        f"{os.getpid()}:0.0.0.0",
-        f"{os.getpid()}:::",
-        f"{os.getpid()}:",
-        f"{os.getpid()}:example.com",
+        "{pid}:0.0.0.0",
+        "{pid}:::",
+        "{pid}:",
+        "{pid}:example.com",
         "127.0.0.1",  # no process id
         "1:127.0.0.1",  # set by another process: inherited, not handed over
         "",
@@ -154,7 +154,7 @@ def test_reload_worker_accepts_its_reloaders_marker(monkeypatch):
 )
 def test_foreign_or_non_loopback_marker_fails_closed(monkeypatch, marker):
     monkeypatch.setattr(server, "_load_token", lambda: "loaded")
-    monkeypatch.setenv(MARKER, marker)
+    monkeypatch.setenv(MARKER, marker.format(pid=os.getpid()))
     with pytest.raises(RuntimeError, match="refusing"):
         server._bearer_token()
 
