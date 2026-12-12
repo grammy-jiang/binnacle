@@ -117,6 +117,15 @@ class AuthSettings(BaseModel):
         default_factory=lambda: Path.home() / ".config" / "binnacle" / "token",
         description="Bearer token shared by the server, test client, and tunnel.",
     )
+    bearer_auth: bool = Field(
+        True,
+        description=(
+            "Require the bearer token on /mcp. Turn off only through "
+            "`binnacle serve --no-bearer-auth`, for a loopback-only server "
+            "whose sole route in is another authenticating layer (for example "
+            "a Cloudflare Tunnel behind Cloudflare Access)."
+        ),
+    )
 
 
 class ServeSettings(BaseModel):

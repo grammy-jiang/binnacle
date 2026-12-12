@@ -259,6 +259,19 @@ def _load_token() -> str:
     return token
 
 
+def _bearer_token(settings) -> str | None:
+    """The bearer token, or None when ``serve --no-bearer-auth`` turned it off."""
+    auth = getattr(settings, "auth", None)
+    if auth is not None and getattr(auth, "bearer_auth", True) is False:
+        logger.warning(
+            "event=bearer_auth state=disabled note=%s",
+            "bearer authentication is DISABLED (--no-bearer-auth): every "
+            "request that reaches the loopback listener has full tool authority",
+        )
+        return None
+    return _load_token()
+
+
 def create_server(*, admission_gate: ToolAdmissionDrain | None = None) -> FastMCP:
     """Maintain the Linux production factory contract and its token bootstrap."""
     from binnacle.application import compose_native_tools, create_application
@@ -313,7 +326,7 @@ def create_server(*, admission_gate: ToolAdmissionDrain | None = None) -> FastMC
         maintenance_runtime=control,
         file_access=file_access,
         settings=settings,
-        token=_load_token(),
+        token=_bearer_token(settings),
         backend=backend,
         files_factory=create_files_server,
         search_factory=create_search_server,

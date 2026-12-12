@@ -11,7 +11,7 @@ import subprocess
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
-from typing import Annotated, Literal, TypedDict
+from typing import Annotated, Literal
 
 import cyclopts
 
@@ -27,6 +27,7 @@ from binnacle.platform.deployment_platform import (
     create_service_controller,
     create_service_inspector,
 )
+from binnacle.serve_options import NativeReloadKwargs, NoBearerAuth, apply_bearer_auth
 
 app = cyclopts.App(
     name="binnacle",
@@ -40,10 +41,6 @@ TUNNEL_UNIT = "binnacle-tunnel.service"
 #: Copies of unit files taken before `setup` or `mode` rewrites them.
 BACKUP_DIR = get_settings().jobs.dir.parent / "unit-backups"
 MODES = ("dev", "prod")
-
-
-class _NativeReloadKwargs(TypedDict, total=False):
-    reload_dirs: list[str]
 
 
 def _write_token(path: Path | None = None) -> None:
@@ -77,6 +74,8 @@ def serve(
     host: str = get_settings().serve.host,
     port: int = get_settings().serve.port,
     reload: bool = False,
+    *,
+    no_bearer_auth: NoBearerAuth = False,
 ) -> None:
     """Run the MCP server in the foreground (what the systemd unit runs)."""
     import uvicorn
@@ -85,11 +84,12 @@ def serve(
     from binnacle.platform.composition import host_os_family, native_service_output
     from binnacle.startup_imports import serving_entry
 
+    apply_bearer_auth(host, disabled=no_bearer_auth)
     # This process is the serving entry while uvicorn imports binnacle.server:
     # the record is written on a failed start and cleared on Server.started.
     with native_service_output(), serving_entry():
         reload_path = Path.cwd() / "src"
-        native_reload: _NativeReloadKwargs = {}
+        native_reload: NativeReloadKwargs = {}
         if reload and reload_path.is_dir() and host_os_family() == "darwin":
             native_reload["reload_dirs"] = [str(reload_path)]
         uvicorn.run(

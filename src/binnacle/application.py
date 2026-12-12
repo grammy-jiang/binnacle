@@ -167,7 +167,7 @@ def _server_instructions(owner: JobOwnerKind | None = None) -> str:
 def create_application(
     *,
     settings: Settings,
-    token: str,
+    token: str | None,
     backend: CommandBackend,
     file_access: FileToolAccess | None = None,
     files_factory: Callable[..., FastMCP] = create_files_server,
@@ -228,8 +228,13 @@ def create_application(
             if lsp_bridge_factory is not None
             else ""
         ),
-        auth=StaticTokenVerifier(
-            tokens={token: {"client_id": "binnacle-tunnel"}},
+        # ``token=None`` is the explicit --no-bearer-auth opt-in: no verifier.
+        auth=(
+            None
+            if token is None
+            else StaticTokenVerifier(
+                tokens={token: {"client_id": "binnacle-tunnel"}},
+            )
         ),
     )
     identity = ClientIdentity()
