@@ -73,6 +73,12 @@ def isolated_state_home(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def no_inherited_no_bearer_marker(monkeypatch):
+    """A tokenless production server must not make tests build tokenless apps."""
+    monkeypatch.delenv("BINNACLE_SERVE_NO_BEARER_AUTH_HOST", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def no_real_startup_record(monkeypatch):
     original = startup_imports.record_dir
 

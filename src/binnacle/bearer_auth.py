@@ -2,10 +2,11 @@
 
 uvicorn imports ``binnacle.server`` itself (and again in each reload worker),
 so ``binnacle serve`` cannot pass the server an argument. It hands the opt-out
-over in a private environment marker that holds the host it binds. Nothing
-else turns bearer auth off: no setting, config key or other variable does,
-and the server re-checks that the marker names a loopback host, refusing to
-start when it does not.
+over in a private environment marker that holds its own process id and the
+host it binds. Nothing else turns bearer auth off: no setting, config key or
+other variable does. The server takes the marker out of its environment, so
+no process it starts inherits it, and accepts it only from its own process
+or its parent (a reload worker's reloader); anything else fails closed.
 """
 
 import ipaddress
@@ -14,7 +15,10 @@ import os
 #: Private marker that only ``binnacle serve --no-bearer-auth`` sets.
 MARKER_ENV = "BINNACLE_SERVE_NO_BEARER_AUTH_HOST"
 #: Browser origins, besides the server's own, that may call a server running
-#: without bearer auth. Host checks stay strict either way.
+#: without bearer auth. Claude's connector calls from Anthropic's servers and
+#: is not expected to send one; it is listed so a stray claude.ai Origin can
+#: never lock that connector out. No CORS is served, so a claude.ai page still
+#: cannot send the JSON POST an MCP call needs, and Host checks stay strict.
 ALLOWED_ORIGINS = ("https://claude.ai",)
 
 
@@ -35,21 +39,24 @@ def hand_over(host: str, *, disabled: bool) -> None:
         return
     if not is_loopback(host):
         raise SystemExit(f"--no-bearer-auth needs a loopback --host, not {host!r}")
-    os.environ[MARKER_ENV] = host
+    os.environ[MARKER_ENV] = f"{os.getpid()}:{host}"
 
 
 def disabled_by_serve() -> bool:
     """True when ``serve --no-bearer-auth`` handed the opt-out over.
 
-    A marker that names anything but a loopback host fails closed: the
-    server refuses to start rather than serve without the token.
+    Takes the marker out of the environment. A marker that another process
+    set, or that names anything but a loopback host, fails closed: the server
+    refuses to start rather than serve without the token.
     """
-    host = os.environ.get(MARKER_ENV)
-    if host is None:
+    marker = os.environ.pop(MARKER_ENV, None)
+    if marker is None:
         return False
-    if not is_loopback(host):
+    pid, _, host = marker.partition(":")
+    if pid not in (str(os.getpid()), str(os.getppid())) or not is_loopback(host):
         raise RuntimeError(
-            f"{MARKER_ENV} does not name a loopback host; refusing to serve "
-            "without bearer auth"
+            f"{MARKER_ENV} was not set by this server's own `binnacle serve "
+            "--no-bearer-auth` on a loopback host; refusing to serve without "
+            "bearer auth"
         )
     return True

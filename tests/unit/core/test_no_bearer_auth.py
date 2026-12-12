@@ -106,6 +106,14 @@ def test_tokenless_server_refuses_foreign_host_and_origin(tmp_path, headers, exp
     assert _status(_server(tmp_path, None), headers) == expected
 
 
+def test_fastmcp_settings_cannot_widen_the_host_list(tmp_path, monkeypatch):
+    import fastmcp
+
+    monkeypatch.setattr(fastmcp.settings, "http_allowed_hosts", ["*"], raising=False)
+    monkeypatch.setenv("FASTMCP_HTTP_ALLOWED_HOSTS", '["*"]')
+    assert _status(_server(tmp_path, None), {"Host": "evil.example"}) == 421
+
+
 # -- the server module: only the serve marker turns the token off ------------
 
 
@@ -120,16 +128,33 @@ def test_loopback_marker_skips_the_token_file(monkeypatch, caplog, host):
         raise AssertionError("the token file must not be read")
 
     monkeypatch.setattr(server, "_load_token", no_read)
-    monkeypatch.setenv(MARKER, host)
+    monkeypatch.setenv(MARKER, f"{os.getpid()}:{host}")
     with caplog.at_level("WARNING", logger=server.logger.name):
         assert server._bearer_token() is None
     assert "event=bearer_auth state=disabled" in caplog.text
+    assert MARKER not in os.environ  # children the server starts never see it
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "::", "", "example.com", "10.0.0.5"])
-def test_non_loopback_marker_fails_closed(monkeypatch, host):
+def test_reload_worker_accepts_its_reloaders_marker(monkeypatch):
+    monkeypatch.setenv(MARKER, f"{os.getppid()}:127.0.0.1")
+    assert bearer_auth.disabled_by_serve() is True
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        f"{os.getpid()}:0.0.0.0",
+        f"{os.getpid()}:::",
+        f"{os.getpid()}:",
+        f"{os.getpid()}:example.com",
+        "127.0.0.1",  # no process id
+        "1:127.0.0.1",  # set by another process: inherited, not handed over
+        "",
+    ],
+)
+def test_foreign_or_non_loopback_marker_fails_closed(monkeypatch, marker):
     monkeypatch.setattr(server, "_load_token", lambda: "loaded")
-    monkeypatch.setenv(MARKER, host)
+    monkeypatch.setenv(MARKER, marker)
     with pytest.raises(RuntimeError, match="refusing"):
         server._bearer_token()
 
@@ -165,7 +190,7 @@ def test_serve_no_bearer_auth_hands_the_host_to_the_server(monkeypatch, host):
         uvicorn, "run", lambda *a, **k: seen.append((k["host"], os.environ[MARKER]))
     )
     cli.serve(host=host, port=8000, no_bearer_auth=True)
-    assert seen == [(host, host)]
+    assert seen == [(host, f"{os.getpid()}:{host}")]
     assert bearer_auth.disabled_by_serve() is True
 
 

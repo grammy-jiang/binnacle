@@ -21,6 +21,7 @@ def manifest_groups() -> dict[str, set[str]]:
     return {
         "root": {
             "server.py",
+            "bearer_auth.py",
             "application.py",
             "config_maintenance.py",
             "startup_imports.py",
@@ -288,6 +289,7 @@ def manifest_groups() -> dict[str, set[str]]:
             "__init__.py",
             "auto_background_shell.py",
             "cli.py",
+            "serve_options.py",
             "config.py",
             "config_unknown_keys.py",
             "config_telemetry.py",

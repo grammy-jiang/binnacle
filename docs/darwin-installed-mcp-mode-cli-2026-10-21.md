@@ -32,7 +32,9 @@ identity validation.
 Only /Library/LaunchDaemons/com.binnacle.mcp.plist with the expected
 label, current non-root user, known environment, checkout binary and
 known command shape is eligible. Development adds --reload to the
-checkout's binnacle serve command; this preserves macOS asyncio rather
+checkout's binnacle serve command. A trailing --no-bearer-auth (a
+loopback server behind Cloudflare Access, see
+docs/serve-no-bearer-auth.md) is accepted and kept across mode switches; this preserves macOS asyncio rather
 than importing Linux uvloop service logic. Reload watches src/ only.
 
 The controller locks the private transaction root, pins the pre-change

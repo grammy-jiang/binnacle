@@ -209,9 +209,13 @@ class DarwinInstalledMcpMode:
 
     def preview(self, plan: ModePlan) -> str:
         action = "switch" if plan.changed else "already"
+        kept = (
+            ", keeps --no-bearer-auth" if plan.program[-1:] == (NO_BEARER_AUTH,) else ""
+        )
         return (
             f"{TARGET}: {action} {plan.previous_mode} -> {plan.mode}, "
-            f"checkout={plan.repo}; {'restart needed' if plan.changed else 'no changes'}"
+            f"checkout={plan.repo}{kept}; "
+            f"{'restart needed' if plan.changed else 'no changes'}"
         )
 
     def apply(self, plan: ModePlan, *, force: bool = False) -> str:

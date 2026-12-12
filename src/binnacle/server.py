@@ -282,6 +282,7 @@ def _transport_guard(server: FastMCP) -> dict[str, Any]:
         return {}
     return {
         "host_origin_protection": True,
+        "allowed_hosts": [],  # loopback names and the bound host only
         "allowed_origins": list(bearer_auth.ALLOWED_ORIGINS),
     }
 
